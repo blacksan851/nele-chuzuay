@@ -1,5 +1,6 @@
+import crypto from 'crypto';
 import { Router } from 'express';
-import { desc, eq, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import {
@@ -19,6 +20,7 @@ import {
   userRoles,
 } from '../../db/schema.ts';
 import { type AuthRequest, requireRole } from '../../middleware/auth.ts';
+import { hashPassword } from '../authCrypto.ts';
 import { logAudit, round2 } from '../utils.ts';
 
 const router = Router();
@@ -112,54 +114,100 @@ router.put('/company', requireRole(['ADMINISTRADOR']), async (req: AuthRequest, 
   }
 });
 
+const STAFF_ROLES = [
+  'GERENTE',
+  'COMERCIAL',
+  'DESIGNER',
+  'PRODUCAO',
+  'FINANCEIRO',
+  'ARMAZEM',
+] as const;
+
+function serializeStaff(r: typeof profiles.$inferSelect) {
+  return {
+    id: r.id,
+    email: r.email,
+    fullName: r.fullName,
+    phone: r.phone || '',
+    role: r.role,
+    isActive: r.isActive,
+    invitedBy: r.invitedBy || '',
+    hasPassword: Boolean(r.passwordHash),
+    createdAt: r.createdAt,
+  };
+}
+
 router.get('/staff', requireRole(['ADMINISTRADOR', 'GERENTE']), async (_req, res) => {
   try {
     const rows = await db.select().from(profiles).orderBy(profiles.fullName);
-    res.json(
-      rows.map((r) => ({
-        id: r.id,
-        email: r.email,
-        fullName: r.fullName,
-        phone: r.phone || '',
-        role: r.role,
-        isActive: r.isActive,
-        invitedBy: r.invitedBy || '',
-        hasLinkedGoogle: !r.uid.startsWith('invite:'),
-        createdAt: r.createdAt,
-      }))
-    );
+    res.json(rows.map(serializeStaff));
   } catch (error) {
     console.error('Erro ao listar funcionários:', error);
     res.status(500).json({ error: 'Falha ao carregar funcionários.' });
   }
 });
 
-const inviteSchema = z.object({
-  email: z.string().email(),
-  fullName: z.string().min(2),
-  phone: z.string().optional().default(''),
+const createStaffSchema = z.object({
+  email: z.string().trim().email('Email inválido.'),
+  fullName: z.string().trim().min(2, 'Nome completo deve ter pelo menos 2 caracteres.'),
+  phone: z.string().trim().optional().default(''),
   role: z.enum(ROLES),
+  password: z.string().min(6, 'A palavra-passe inicial deve ter pelo menos 6 caracteres.'),
 });
 
-router.post('/staff/invite', requireRole(['ADMINISTRADOR']), async (req: AuthRequest, res) => {
+const createStaffHandler = async (req: AuthRequest, res: any) => {
   try {
-    const parsed = inviteSchema.safeParse(req.body);
+    const parsed = createStaffSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Dados do colaborador inválidos.' });
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Dados do colaborador inválidos.',
+      });
     }
-    const email = parsed.data.email.toLowerCase().trim();
-    const existing = await db.select().from(profiles).where(eq(profiles.email, email)).limit(1);
+
+    if (parsed.data.role === 'ADMINISTRADOR') {
+      return res.status(400).json({
+        error:
+          'O sistema permite apenas um único Administrador. Seleccione uma função operacional para o colaborador.',
+      });
+    }
+
+    const email = parsed.data.email.toLowerCase();
+    const existing = await db
+      .select({ id: profiles.id })
+      .from(profiles)
+      .where(sql`LOWER(${profiles.email}) = LOWER(${email})`)
+      .limit(1);
     if (existing.length > 0) {
-      return res.status(409).json({ error: 'Já existe um colaborador com este email.' });
+      return res.status(409).json({ error: 'Já existe um utilizador registado com este email.' });
     }
+
+    const phoneClean = (parsed.data.phone || '').trim();
+    const phoneDigits = phoneClean.replace(/\D/g, '');
+    if (phoneDigits.length >= 6) {
+      const existingPhone = await db
+        .select({ id: profiles.id })
+        .from(profiles)
+        .where(
+          sql`COALESCE(${profiles.phone}, '') <> '' AND regexp_replace(${profiles.phone}, '[^0-9]', '', 'g') = ${phoneDigits}`
+        )
+        .limit(1);
+      if (existingPhone.length > 0) {
+        return res.status(409).json({
+          error: 'Já existe outro utilizador com este número de telefone.',
+        });
+      }
+    }
+
+    const passwordHash = await hashPassword(parsed.data.password);
 
     const [created] = await db
       .insert(profiles)
       .values({
-        uid: `invite:${email}`,
+        uid: `staff:${crypto.randomUUID()}`,
         email,
         fullName: parsed.data.fullName.trim(),
-        phone: (parsed.data.phone || '').trim(),
+        phone: phoneClean,
+        passwordHash,
         role: parsed.data.role,
         isActive: true,
         invitedBy: req.profile?.email || '',
@@ -175,34 +223,28 @@ router.post('/staff/invite', requireRole(['ADMINISTRADOR']), async (req: AuthReq
     await logAudit({
       userId: req.profile?.id,
       userEmail: req.profile?.email,
-      action: 'INVITE_STAFF',
+      action: 'CREATE_STAFF',
       entityType: 'PROFILE',
       entityId: created.id,
-      details: `Convidado ${email} como ${parsed.data.role}`,
+      details: `Colaborador registado: ${email} (${parsed.data.role})`,
     });
 
-    res.status(201).json({
-      id: created.id,
-      email: created.email,
-      fullName: created.fullName,
-      phone: created.phone || '',
-      role: created.role,
-      isActive: created.isActive,
-      invitedBy: created.invitedBy || '',
-      hasLinkedGoogle: false,
-      createdAt: created.createdAt,
-    });
+    res.status(201).json(serializeStaff(created));
   } catch (error) {
-    console.error('Erro ao convidar colaborador:', error);
-    res.status(500).json({ error: 'Falha ao convidar colaborador.' });
+    console.error('Erro ao cadastrar colaborador:', error);
+    res.status(500).json({ error: 'Falha ao cadastrar colaborador.' });
   }
-});
+};
+
+router.post('/staff', requireRole(['ADMINISTRADOR']), createStaffHandler);
+router.post('/staff/invite', requireRole(['ADMINISTRADOR']), createStaffHandler);
 
 const updateStaffSchema = z.object({
-  fullName: z.string().min(2).optional(),
-  phone: z.string().optional(),
+  fullName: z.string().trim().min(2).optional(),
+  phone: z.string().trim().optional(),
   role: z.enum(ROLES).optional(),
   isActive: z.boolean().optional(),
+  password: z.string().optional(),
 });
 
 router.patch('/staff/:id', requireRole(['ADMINISTRADOR']), async (req: AuthRequest, res) => {
@@ -223,14 +265,50 @@ router.patch('/staff/:id', requireRole(['ADMINISTRADOR']), async (req: AuthReque
     ) {
       return res.status(400).json({ error: 'Não pode alterar o seu próprio perfil de Administrador.' });
     }
+    if (id !== req.profile?.id && parsed.data.role === 'ADMINISTRADOR') {
+      return res.status(400).json({
+        error: 'O sistema permite apenas um único Administrador.',
+      });
+    }
+
+    if (parsed.data.password !== undefined && parsed.data.password.trim() !== '') {
+      if (parsed.data.password.length < 6) {
+        return res.status(400).json({
+          error: 'A nova palavra-passe deve ter pelo menos 6 caracteres.',
+        });
+      }
+    }
+
+    if (parsed.data.phone !== undefined) {
+      const phoneDigits = parsed.data.phone.replace(/\D/g, '');
+      if (phoneDigits.length >= 6) {
+        const dupPhone = await db
+          .select({ id: profiles.id })
+          .from(profiles)
+          .where(
+            sql`${profiles.id} <> ${id} AND COALESCE(${profiles.phone}, '') <> '' AND regexp_replace(${profiles.phone}, '[^0-9]', '', 'g') = ${phoneDigits}`
+          )
+          .limit(1);
+        if (dupPhone.length > 0) {
+          return res.status(409).json({
+            error: 'Já existe outro utilizador com este número de telefone.',
+          });
+        }
+      }
+    }
 
     const patch: Partial<typeof profiles.$inferInsert> = {
       updatedAt: new Date(),
     };
     if (parsed.data.fullName !== undefined) patch.fullName = parsed.data.fullName.trim();
     if (parsed.data.phone !== undefined) patch.phone = parsed.data.phone.trim();
-    if (parsed.data.role !== undefined) patch.role = parsed.data.role;
+    if (parsed.data.role !== undefined && STAFF_ROLES.includes(parsed.data.role as any)) {
+      patch.role = parsed.data.role;
+    }
     if (parsed.data.isActive !== undefined) patch.isActive = parsed.data.isActive;
+    if (parsed.data.password !== undefined && parsed.data.password.trim() !== '') {
+      patch.passwordHash = await hashPassword(parsed.data.password);
+    }
 
     const [updated] = await db
       .update(profiles)
@@ -242,10 +320,10 @@ router.patch('/staff/:id', requireRole(['ADMINISTRADOR']), async (req: AuthReque
       return res.status(404).json({ error: 'Colaborador não encontrado.' });
     }
 
-    if (parsed.data.role) {
+    if (patch.role) {
       await db.insert(userRoles).values({
         userId: updated.id,
-        role: parsed.data.role,
+        role: patch.role,
         assignedBy: req.profile?.email || '',
       });
     }
@@ -256,20 +334,12 @@ router.patch('/staff/:id', requireRole(['ADMINISTRADOR']), async (req: AuthReque
       action: 'UPDATE_STAFF',
       entityType: 'PROFILE',
       entityId: updated.id,
-      details: `Perfil actualizado: ${updated.email} (${updated.role}, activo=${updated.isActive})`,
+      details: `Perfil actualizado: ${updated.email} (${updated.role}, activo=${updated.isActive}${
+        patch.passwordHash ? ', senha redefinida' : ''
+      })`,
     });
 
-    res.json({
-      id: updated.id,
-      email: updated.email,
-      fullName: updated.fullName,
-      phone: updated.phone || '',
-      role: updated.role,
-      isActive: updated.isActive,
-      invitedBy: updated.invitedBy || '',
-      hasLinkedGoogle: !updated.uid.startsWith('invite:'),
-      createdAt: updated.createdAt,
-    });
+    res.json(serializeStaff(updated));
   } catch (error) {
     console.error('Erro ao actualizar colaborador:', error);
     res.status(500).json({ error: 'Falha ao actualizar colaborador.' });
@@ -290,30 +360,26 @@ router.delete('/staff/:id', requireRole(['ADMINISTRADOR']), async (req: AuthRequ
     if (!target) {
       return res.status(404).json({ error: 'Colaborador não encontrado.' });
     }
-
-    if (!target.uid.startsWith('invite:')) {
-      return res.status(409).json({
-        error:
-          'Este colaborador já ligou a conta Google. Por segurança e auditoria, desactive o acesso em vez de eliminar.',
-      });
+    if (target.role === 'ADMINISTRADOR') {
+      return res.status(400).json({ error: 'Não é possível eliminar o Administrador principal.' });
     }
 
-    await db.delete(profiles).where(eq(profiles.id, id));
+    await db.delete(profiles).where(and(eq(profiles.id, id), ne(profiles.role, 'ADMINISTRADOR')));
 
     await logAudit({
       userId: req.profile?.id,
       userEmail: req.profile?.email,
-      action: 'DELETE_STAFF_INVITE',
+      action: 'DELETE_STAFF',
       entityType: 'PROFILE',
       entityId: id,
-      details: `Convite cancelado: ${target.email}`,
+      details: `Colaborador removido: ${target.email}`,
     });
 
     res.json({ ok: true });
   } catch (error) {
-    console.error('Erro ao remover convite de colaborador:', error);
+    console.error('Erro ao remover colaborador:', error);
     res.status(409).json({
-      error: 'Não foi possível remover o registo porque existem operações associadas. Desactive a conta.',
+      error: 'Não foi possível eliminar este utilizador porque já possui operações registadas. Desactive a conta.',
     });
   }
 });

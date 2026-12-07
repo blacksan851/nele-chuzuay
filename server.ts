@@ -4,6 +4,7 @@ import http from 'http';
 import path from 'path';
 import { requireAuth } from './src/middleware/auth.ts';
 import adminRouter from './src/server/routes/admin.ts';
+import authRouter from './src/server/routes/auth.ts';
 import customersRouter from './src/server/routes/customers.ts';
 import dashboardRouter from './src/server/routes/dashboard.ts';
 import filesRouter from './src/server/routes/files.ts';
@@ -24,12 +25,13 @@ async function startServer() {
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true }));
 
-  // Healthcheck público mínimo (sem dados internos)
+  // Healthcheck e autenticação públicos (login e configuração inicial do Administrador Único)
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
+  app.use('/api/auth', authRouter);
 
-  // Todas as rotas operacionais protegidas por Firebase Auth + perfil interno
+  // Todas as rotas operacionais protegidas por sessão verificada + perfil interno activo
   app.use('/api/dashboard', requireAuth, dashboardRouter);
   app.use('/api/customers', requireAuth, customersRouter);
   app.use('/api/services', requireAuth, servicesRouter);

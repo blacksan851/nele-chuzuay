@@ -1,22 +1,15 @@
-import { auth } from './firebase';
-
 let inMemoryToken: string | null = null;
 
 export function setMemoryToken(token: string | null) {
   inMemoryToken = token;
 }
 
-export async function getActiveToken(): Promise<string | null> {
-  if (auth.currentUser) {
-    const fresh = await auth.currentUser.getIdToken();
-    inMemoryToken = fresh;
-    return fresh;
-  }
+export function getActiveToken(): string | null {
   return inMemoryToken;
 }
 
 export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const token = await getActiveToken();
+  const token = getActiveToken();
   const headers = new Headers(options.headers || {});
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
@@ -38,7 +31,7 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
 }
 
 export async function downloadProtectedFile(fileId: number, fileName: string) {
-  const token = await getActiveToken();
+  const token = getActiveToken();
   const res = await fetch(`/api/files/${fileId}/download`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });

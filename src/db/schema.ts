@@ -36,6 +36,7 @@ export const profiles = pgTable(
     email: text('email').notNull().unique(),
     fullName: text('full_name').notNull(),
     phone: text('phone').default(''),
+    passwordHash: text('password_hash').notNull().default(''),
     role: text('role').notNull().default('COMERCIAL'),
     isActive: boolean('is_active').notNull().default(true),
     invitedBy: text('invited_by').default(''),
