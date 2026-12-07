@@ -43,6 +43,9 @@ async function startServer() {
   app.use('/api/finance', requireAuth, financeRouter);
   app.use('/api/files', requireAuth, filesRouter);
   app.use('/api', requireAuth, adminRouter);
+  app.all('/api/{*splat}', (_req, res) => {
+    res.status(404).json({ error: 'Rota de API não encontrada.' });
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const hmrDisabled = process.env.DISABLE_HMR === 'true';

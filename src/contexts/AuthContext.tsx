@@ -88,8 +88,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (active) {
           setNeedsAdminSetup(Boolean(status.needsAdminSetup));
         }
-      } catch {
-        // Mantém estado padrão caso o backend esteja a reiniciar
+      } catch (err: unknown) {
+        if (active && err instanceof Error && err.message) {
+          setAuthError(err.message);
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -108,6 +110,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         method: 'POST',
         body: JSON.stringify({ identifier, password }),
       });
+      if (!res || !res.token || !res.profile) {
+        throw new Error('Resposta inválida do servidor ao autenticar.');
+      }
       setMemoryToken(res.token);
       setProfile(res.profile);
       setNeedsAdminSetup(false);
@@ -133,6 +138,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           body: JSON.stringify(input),
         }
       );
+      if (!res || !res.token || !res.profile) {
+        throw new Error('Resposta inválida do servidor ao criar Administrador.');
+      }
       setMemoryToken(res.token);
       setProfile(res.profile);
       setNeedsAdminSetup(false);

@@ -10,6 +10,32 @@ import { logAudit } from '../utils.ts';
 
 const router = Router();
 
+function formatDbConnectionError(error: unknown): string | null {
+  const errObj = (error as { cause?: { code?: string; message?: string }; code?: string; message?: string }) || {};
+  const code = errObj.cause?.code || errObj.code || '';
+  const msg = (errObj.cause?.message || errObj.message || '').toLowerCase();
+
+  if (code === '28P01' || msg.includes('password authentication failed')) {
+    return 'Falha de autenticação na base de dados Supabase (palavra-passe ou utilizador inválidos em DATABASE_URL). Verifique o segredo DATABASE_URL em Settings > Secrets (remova os colchetes [ ] caso existam e confirme a senha em Project Settings > Database no Supabase).';
+  }
+  if (msg.includes('tenant or user not found')) {
+    return 'Utilizador/Tenant inválido no Pooler do Supabase em DATABASE_URL. No modo Pooler utilize o utilizador no formato postgres.<id-do-projecto>.';
+  }
+  if (code === '42P01' || msg.includes('does not exist')) {
+    return 'Tabelas ainda não criadas no Supabase. Execute o script supabase/schema.sql no SQL Editor do Supabase.';
+  }
+  if (
+    code === 'ENOTFOUND' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ENETUNREACH' ||
+    code === 'EHOSTUNREACH'
+  ) {
+    return 'Não foi possível ligar ao servidor PostgreSQL (DATABASE_URL). No Supabase, use a URI do **Session Pooler** (host *.pooler.supabase.com, pois a ligação directa db.*.supabase.co pode usar apenas IPv6).';
+  }
+  return null;
+}
+
 function toSafeProfile(row: typeof profiles.$inferSelect) {
   return {
     id: row.id,
@@ -41,7 +67,11 @@ router.get('/status', async (_req, res) => {
     });
   } catch (error) {
     console.error('Erro ao verificar estado inicial de autenticação:', error);
-    res.status(500).json({ error: 'Falha ao verificar configuração inicial.' });
+    const dbMsg = formatDbConnectionError(error);
+    res.status(dbMsg ? 503 : 500).json({
+      needsAdminSetup: false,
+      error: dbMsg || 'Falha ao verificar configuração inicial.',
+    });
   }
 });
 
@@ -170,7 +200,8 @@ router.post('/setup-admin', async (req, res) => {
       return res.status(409).json({ error: 'Este email já pertence a outro utilizador.' });
     }
     console.error('Erro ao configurar administrador único:', error);
-    res.status(500).json({ error: 'Falha ao registar o Administrador.' });
+    const dbMsg = formatDbConnectionError(error);
+    res.status(dbMsg ? 503 : 500).json({ error: dbMsg || 'Falha ao registar o Administrador.' });
   }
 });
 
@@ -261,7 +292,8 @@ router.post('/login', async (req, res) => {
     });
   } catch (error) {
     console.error('Erro no login:', error);
-    res.status(500).json({ error: 'Falha ao iniciar sessão.' });
+    const dbMsg = formatDbConnectionError(error);
+    res.status(dbMsg ? 503 : 500).json({ error: dbMsg || 'Falha ao iniciar sessão.' });
   }
 });
 

@@ -19,12 +19,28 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   }
 
   const response = await fetch(url, { ...options, headers });
-  const contentType = response.headers.get('content-type') || '';
-  const data = contentType.includes('application/json') ? await response.json() : null;
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const rawText = await response.text();
+
+  let data: any = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = null;
+    }
+  }
 
   if (!response.ok) {
-    const message = (data && data.error) || `Erro HTTP ${response.status}`;
+    const message =
+      (data && typeof data === 'object' && data.error) || `Erro HTTP ${response.status}`;
     throw new Error(message);
+  }
+
+  if (data === null || !contentType.includes('application/json')) {
+    throw new Error(
+      'Resposta inválida do servidor (API não retornou JSON). Recarregue ou republica a aplicação.'
+    );
   }
 
   return data as T;
