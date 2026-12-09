@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { UserPlus, Building2, Shield, Pencil, Trash2, Search, Users, Eye, EyeOff, KeyRound } from 'lucide-react';
+import { UserPlus, Building2, Shield, Pencil, Trash2, Search, Users, CheckCircle2, Clock } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatDateTimePT } from '../lib/format';
 import { AppRole, CompanyInfo, useAuth } from '../contexts/AuthContext';
@@ -26,7 +26,7 @@ interface StaffMember {
   role: AppRole;
   isActive: boolean;
   invitedBy?: string;
-  hasPassword?: boolean;
+  hasLinkedGoogle?: boolean;
   createdAt: string;
 }
 
@@ -55,23 +55,19 @@ export const StaffAndCompanyPage: React.FC = () => {
 
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteSubmitting, setInviteSubmitting] = useState(false);
-  const [showCreatePass, setShowCreatePass] = useState(false);
   const [inviteForm, setInviteForm] = useState({
     email: '',
     fullName: '',
     phone: '',
     role: 'COMERCIAL' as AppRole,
-    password: '',
   });
 
   const [editingStaff, setEditingStaff] = useState<StaffMember | null>(null);
   const [editSubmitting, setEditSubmitting] = useState(false);
-  const [showEditPass, setShowEditPass] = useState(false);
   const [editForm, setEditForm] = useState({
     fullName: '',
     phone: '',
     role: 'COMERCIAL' as AppRole,
-    password: '',
   });
 
   const [compSaving, setCompSaving] = useState(false);
@@ -122,10 +118,9 @@ export const StaffAndCompanyPage: React.FC = () => {
         method: 'POST',
         body: JSON.stringify(inviteForm),
       });
-      notifySuccess(`Colaborador ${inviteForm.fullName} cadastrado com sucesso.`);
+      notifySuccess(`Colaborador ${inviteForm.fullName} cadastrado para acesso via Google.`);
       setInviteOpen(false);
-      setInviteForm({ email: '', fullName: '', phone: '', role: 'COMERCIAL', password: '' });
-      setShowCreatePass(false);
+      setInviteForm({ email: '', fullName: '', phone: '', role: 'COMERCIAL' });
       await load();
     } catch (err: unknown) {
       notifyError(err instanceof Error ? err.message : 'Erro ao cadastrar colaborador.');
@@ -152,12 +147,10 @@ export const StaffAndCompanyPage: React.FC = () => {
 
   const openEditStaff = (member: StaffMember) => {
     setEditingStaff(member);
-    setShowEditPass(false);
     setEditForm({
       fullName: member.fullName,
       phone: member.phone || '',
       role: member.role,
-      password: '',
     });
   };
 
@@ -170,7 +163,6 @@ export const StaffAndCompanyPage: React.FC = () => {
         fullName: string;
         phone: string;
         role?: AppRole;
-        password?: string;
       } = {
         fullName: editForm.fullName,
         phone: editForm.phone,
@@ -178,18 +170,11 @@ export const StaffAndCompanyPage: React.FC = () => {
       if (editingStaff.id !== profile?.id && editingStaff.role !== 'ADMINISTRADOR') {
         payload.role = editForm.role;
       }
-      if (editForm.password.trim()) {
-        payload.password = editForm.password;
-      }
       await apiFetch(`/api/staff/${editingStaff.id}`, {
         method: 'PATCH',
         body: JSON.stringify(payload),
       });
-      notifySuccess(
-        editForm.password.trim()
-          ? 'Dados e palavra-passe do colaborador actualizados.'
-          : 'Dados do colaborador actualizados.'
-      );
+      notifySuccess('Dados do colaborador actualizados.');
       setEditingStaff(null);
       if (editingStaff.id === profile?.id) {
         await refreshProfile();
@@ -247,7 +232,7 @@ export const StaffAndCompanyPage: React.FC = () => {
   });
 
   const activeCount = staff.filter((m) => m.isActive).length;
-  const withPasswordCount = staff.filter((m) => m.hasPassword !== false).length;
+  const linkedGoogleCount = staff.filter((m) => m.hasLinkedGoogle !== false).length;
   const inactiveCount = staff.filter((m) => !m.isActive).length;
 
   return (
@@ -308,8 +293,8 @@ export const StaffAndCompanyPage: React.FC = () => {
               <p className="font-kpi text-2xl font-bold text-emerald-700 mt-1">{activeCount}</p>
             </div>
             <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-xs text-slate-500">Com Senha Configurada</p>
-              <p className="font-kpi text-2xl font-bold text-blue-700 mt-1">{withPasswordCount}</p>
+              <p className="text-xs text-slate-500">Contas Google Ligadas</p>
+              <p className="font-kpi text-2xl font-bold text-blue-700 mt-1">{linkedGoogleCount}</p>
             </div>
             <div className="bg-white border border-slate-200 rounded-xl p-4">
               <p className="text-xs text-slate-500">Contas Desactivadas</p>
@@ -321,7 +306,8 @@ export const StaffAndCompanyPage: React.FC = () => {
             <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600 flex items-center gap-2">
               <Users className="w-4 h-4 text-blue-700 shrink-0" />
               <span>
-                Modo de consulta: apenas o <strong>ADMINISTRADOR</strong> único pode cadastrar colaboradores, definir palavras-passe ou alterar funções.
+                Modo de consulta: apenas o <strong>ADMINISTRADOR</strong> único pode cadastrar
+                contas Google de colaboradores ou alterar funções.
               </span>
             </div>
           )}
@@ -358,8 +344,8 @@ export const StaffAndCompanyPage: React.FC = () => {
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">Colaborador</th>
-                    <th className="py-3 px-4">Email &amp; Telefone (Login)</th>
-                    <th className="py-3 px-4">Credencial</th>
+                    <th className="py-3 px-4">Email Google &amp; Telefone</th>
+                    <th className="py-3 px-4">Estado Google</th>
                     <th className="py-3 px-4">Função / Acesso</th>
                     <th className="py-3 px-4">Estado</th>
                     <th className="py-3 px-4 text-right">Acções</th>
@@ -389,7 +375,7 @@ export const StaffAndCompanyPage: React.FC = () => {
                             )}
                           </p>
                           {m.invitedBy && m.invitedBy !== 'SYSTEM_SETUP' && m.invitedBy !== 'SYSTEM_BOOTSTRAP' && (
-                            <p className="text-[11px] text-slate-400">Criado por {m.invitedBy}</p>
+                            <p className="text-[11px] text-slate-400">Autorizado por {m.invitedBy}</p>
                           )}
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-600">
@@ -399,13 +385,22 @@ export const StaffAndCompanyPage: React.FC = () => {
                         <td className="py-3 px-4 text-xs">
                           <span
                             className={
-                              m.hasPassword === false
+                              m.hasLinkedGoogle === false
                                 ? 'text-amber-700 font-medium inline-flex items-center gap-1'
                                 : 'text-emerald-700 font-medium inline-flex items-center gap-1'
                             }
                           >
-                            <KeyRound className="w-3.5 h-3.5" />
-                            {m.hasPassword === false ? 'Sem Senha' : 'Senha Activa'}
+                            {m.hasLinkedGoogle === false ? (
+                              <>
+                                <Clock className="w-3.5 h-3.5" />
+                                Aguardando 1º Acesso
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Conta Google Ligada
+                              </>
+                            )}
                           </span>
                         </td>
                         <td className="py-3 px-4">
@@ -438,7 +433,7 @@ export const StaffAndCompanyPage: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => openEditStaff(m)}
-                                title="Editar dados ou redefinir senha"
+                                title="Editar dados do colaborador"
                                 className="p-1.5 text-xs border border-slate-200 rounded text-slate-600 hover:text-blue-700 hover:border-blue-300 cursor-pointer"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
@@ -697,7 +692,7 @@ export const StaffAndCompanyPage: React.FC = () => {
         open={inviteOpen}
         onClose={() => setInviteOpen(false)}
         title="Cadastrar Novo Colaborador"
-        subtitle="Defina o email, telefone, função e palavra-passe com que este colaborador irá aceder ao sistema."
+        subtitle="Registe o email da Conta Google do colaborador e a respectiva função. Apenas contas aqui cadastradas podem iniciar sessão."
       >
         <form onSubmit={handleCreateStaff} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -717,14 +712,14 @@ export const StaffAndCompanyPage: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Email de Acesso *
+                Email da Conta Google *
               </label>
               <input
                 type="email"
                 required
                 value={inviteForm.email}
                 onChange={(e) => setInviteForm((p) => ({ ...p, email: e.target.value }))}
-                placeholder="colaborador@nellpchuzuay.co.mz"
+                placeholder="colaborador@gmail.com"
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
               />
             </div>
@@ -733,7 +728,7 @@ export const StaffAndCompanyPage: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Telefone / Número (também aceita no login)
+                Telefone / WhatsApp
               </label>
               <input
                 type="text"
@@ -764,30 +759,6 @@ export const StaffAndCompanyPage: React.FC = () => {
             Permissões: {STAFF_ASSIGNABLE_ROLES.find((r) => r.value === inviteForm.role)?.scope}
           </p>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Palavra-passe de Acesso * (mín. 6 caracteres)
-            </label>
-            <div className="relative">
-              <input
-                type={showCreatePass ? 'text' : 'password'}
-                required
-                minLength={6}
-                value={inviteForm.password}
-                onChange={(e) => setInviteForm((p) => ({ ...p, password: e.target.value }))}
-                placeholder="Crie uma senha para este utilizador"
-                className="w-full pl-3 pr-10 py-2 text-sm border border-slate-200 rounded-lg"
-              />
-              <button
-                type="button"
-                onClick={() => setShowCreatePass((v) => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-              >
-                {showCreatePass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -801,7 +772,7 @@ export const StaffAndCompanyPage: React.FC = () => {
               disabled={inviteSubmitting}
               className="px-5 py-2 text-xs font-medium bg-blue-700 text-white rounded-lg disabled:opacity-60 cursor-pointer"
             >
-              {inviteSubmitting ? 'A cadastrar...' : 'Cadastrar Utilizador'}
+              {inviteSubmitting ? 'A cadastrar...' : 'Autorizar Conta Google'}
             </button>
           </div>
         </form>
@@ -865,29 +836,6 @@ export const StaffAndCompanyPage: React.FC = () => {
                     ))}
                   </select>
                 )}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Nova Palavra-passe (opcional — deixe em branco para manter a actual)
-              </label>
-              <div className="relative">
-                <input
-                  type={showEditPass ? 'text' : 'password'}
-                  minLength={6}
-                  value={editForm.password}
-                  onChange={(e) => setEditForm((p) => ({ ...p, password: e.target.value }))}
-                  placeholder="Nova senha (mínimo 6 caracteres)"
-                  className="w-full pl-3 pr-10 py-2 text-sm border border-slate-200 rounded-lg"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowEditPass((v) => !v)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                >
-                  {showEditPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
               </div>
             </div>
 

@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import { Router } from 'express';
 import { and, desc, eq, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -20,7 +19,6 @@ import {
   userRoles,
 } from '../../db/schema.ts';
 import { type AuthRequest, requireRole } from '../../middleware/auth.ts';
-import { hashPassword } from '../authCrypto.ts';
 import { logAudit, round2 } from '../utils.ts';
 
 const router = Router();
@@ -58,7 +56,23 @@ router.get('/me', async (req: AuthRequest, res) => {
 router.get('/company', async (_req: AuthRequest, res) => {
   try {
     const rows = await db.select().from(companySettings).limit(1);
-    res.json(rows[0] || null);
+    if (rows.length > 0) {
+      return res.json(rows[0]);
+    }
+    const [created] = await db
+      .insert(companySettings)
+      .values({
+        name: 'NELLP CHUZUAY – GRÁFICA & PUBLICIDADE',
+        shortName: 'NELLP CHUZUAY',
+        address: 'Maputo, Moçambique',
+        city: 'Maputo',
+        currency: 'MZN',
+        logoUrl: '/assets/aistudio/image_6d01074a.png',
+        paymentTermsDefault: '50% na adjudicação, 50% na entrega',
+        defaultDesignFee: 500,
+      })
+      .returning();
+    res.json(created);
   } catch (error) {
     console.error('Erro ao obter configurações da empresa:', error);
     res.status(500).json({ error: 'Falha ao obter dados da empresa.' });
@@ -132,7 +146,7 @@ function serializeStaff(r: typeof profiles.$inferSelect) {
     role: r.role,
     isActive: r.isActive,
     invitedBy: r.invitedBy || '',
-    hasPassword: Boolean(r.passwordHash),
+    hasLinkedGoogle: !r.uid.startsWith('invite:'),
     createdAt: r.createdAt,
   };
 }
@@ -148,11 +162,10 @@ router.get('/staff', requireRole(['ADMINISTRADOR', 'GERENTE']), async (_req, res
 });
 
 const createStaffSchema = z.object({
-  email: z.string().trim().email('Email inválido.'),
+  email: z.string().trim().email('Informe um email Google válido.'),
   fullName: z.string().trim().min(2, 'Nome completo deve ter pelo menos 2 caracteres.'),
   phone: z.string().trim().optional().default(''),
   role: z.enum(ROLES),
-  password: z.string().min(6, 'A palavra-passe inicial deve ter pelo menos 6 caracteres.'),
 });
 
 const createStaffHandler = async (req: AuthRequest, res: any) => {
@@ -178,7 +191,7 @@ const createStaffHandler = async (req: AuthRequest, res: any) => {
       .where(sql`LOWER(${profiles.email}) = LOWER(${email})`)
       .limit(1);
     if (existing.length > 0) {
-      return res.status(409).json({ error: 'Já existe um utilizador registado com este email.' });
+      return res.status(409).json({ error: 'Já existe um colaborador cadastrado com este email.' });
     }
 
     const phoneClean = (parsed.data.phone || '').trim();
@@ -198,16 +211,14 @@ const createStaffHandler = async (req: AuthRequest, res: any) => {
       }
     }
 
-    const passwordHash = await hashPassword(parsed.data.password);
-
     const [created] = await db
       .insert(profiles)
       .values({
-        uid: `staff:${crypto.randomUUID()}`,
+        uid: `invite:${email}`,
         email,
         fullName: parsed.data.fullName.trim(),
         phone: phoneClean,
-        passwordHash,
+        passwordHash: '',
         role: parsed.data.role,
         isActive: true,
         invitedBy: req.profile?.email || '',
@@ -226,7 +237,7 @@ const createStaffHandler = async (req: AuthRequest, res: any) => {
       action: 'CREATE_STAFF',
       entityType: 'PROFILE',
       entityId: created.id,
-      details: `Colaborador registado: ${email} (${parsed.data.role})`,
+      details: `Colaborador autorizado (Google): ${email} (${parsed.data.role})`,
     });
 
     res.status(201).json(serializeStaff(created));
@@ -244,7 +255,6 @@ const updateStaffSchema = z.object({
   phone: z.string().trim().optional(),
   role: z.enum(ROLES).optional(),
   isActive: z.boolean().optional(),
-  password: z.string().optional(),
 });
 
 router.patch('/staff/:id', requireRole(['ADMINISTRADOR']), async (req: AuthRequest, res) => {
@@ -269,14 +279,6 @@ router.patch('/staff/:id', requireRole(['ADMINISTRADOR']), async (req: AuthReque
       return res.status(400).json({
         error: 'O sistema permite apenas um único Administrador.',
       });
-    }
-
-    if (parsed.data.password !== undefined && parsed.data.password.trim() !== '') {
-      if (parsed.data.password.length < 6) {
-        return res.status(400).json({
-          error: 'A nova palavra-passe deve ter pelo menos 6 caracteres.',
-        });
-      }
     }
 
     if (parsed.data.phone !== undefined) {
@@ -306,9 +308,6 @@ router.patch('/staff/:id', requireRole(['ADMINISTRADOR']), async (req: AuthReque
       patch.role = parsed.data.role;
     }
     if (parsed.data.isActive !== undefined) patch.isActive = parsed.data.isActive;
-    if (parsed.data.password !== undefined && parsed.data.password.trim() !== '') {
-      patch.passwordHash = await hashPassword(parsed.data.password);
-    }
 
     const [updated] = await db
       .update(profiles)
@@ -334,9 +333,7 @@ router.patch('/staff/:id', requireRole(['ADMINISTRADOR']), async (req: AuthReque
       action: 'UPDATE_STAFF',
       entityType: 'PROFILE',
       entityId: updated.id,
-      details: `Perfil actualizado: ${updated.email} (${updated.role}, activo=${updated.isActive}${
-        patch.passwordHash ? ', senha redefinida' : ''
-      })`,
+      details: `Perfil actualizado: ${updated.email} (${updated.role}, activo=${updated.isActive})`,
     });
 
     res.json(serializeStaff(updated));

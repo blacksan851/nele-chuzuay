@@ -1,15 +1,12 @@
-let inMemoryToken: string | null = null;
+import { auth } from './firebase';
 
-export function setMemoryToken(token: string | null) {
-  inMemoryToken = token;
-}
-
-export function getActiveToken(): string | null {
-  return inMemoryToken;
+export async function getActiveToken(): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  return await auth.currentUser.getIdToken();
 }
 
 export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const token = getActiveToken();
+  const token = await getActiveToken();
   const headers = new Headers(options.headers || {});
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
@@ -22,24 +19,31 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
   const rawText = await response.text();
 
-  let data: any = null;
+  let data: any = undefined;
+  let parsedJson = false;
   if (rawText) {
     try {
       data = JSON.parse(rawText);
+      parsedJson = true;
     } catch {
-      data = null;
+      parsedJson = false;
     }
+  } else if (response.status === 204) {
+    parsedJson = true;
+    data = null;
   }
 
   if (!response.ok) {
     const message =
-      (data && typeof data === 'object' && data.error) || `Erro HTTP ${response.status}`;
+      (parsedJson && data && typeof data === 'object' && data.error) ||
+      `Erro HTTP ${response.status} em ${url}`;
     throw new Error(message);
   }
 
-  if (data === null || !contentType.includes('application/json')) {
+  if (!parsedJson) {
+    const kind = contentType || 'desconhecido';
     throw new Error(
-      'Resposta inválida do servidor (API não retornou JSON). Recarregue ou republica a aplicação.'
+      `Resposta inválida de ${url} (HTTP ${response.status}, tipo ${kind}). Recarregue a página ou republique a aplicação.`
     );
   }
 
@@ -47,7 +51,7 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
 }
 
 export async function downloadProtectedFile(fileId: number, fileName: string) {
-  const token = getActiveToken();
+  const token = await getActiveToken();
   const res = await fetch(`/api/files/${fileId}/download`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });

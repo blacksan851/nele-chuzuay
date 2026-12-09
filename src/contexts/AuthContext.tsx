@@ -1,5 +1,12 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { apiFetch, getActiveToken, setMemoryToken } from '../lib/api';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  type User,
+} from 'firebase/auth';
+import { auth, googleAuthProvider } from '../lib/firebase';
+import { apiFetch } from '../lib/api';
 
 export type AppRole =
   | 'ADMINISTRADOR'
@@ -36,14 +43,8 @@ export interface CompanyInfo {
   defaultDesignFee: number;
 }
 
-export interface SetupAdminInput {
-  fullName: string;
-  email: string;
-  phone?: string;
-  password: string;
-}
-
 interface AuthContextValue {
+  firebaseUser: User | null;
   profile: StaffProfile | null;
   company: CompanyInfo | null;
   unreadNotifications: number;
@@ -51,8 +52,7 @@ interface AuthContextValue {
   loading: boolean;
   authSubmitting: boolean;
   authError: string | null;
-  loginWithCredentials: (identifier: string, password: string) => Promise<void>;
-  setupAdmin: (input: SetupAdminInput) => Promise<void>;
+  signInWithGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   clearAuthError: () => void;
@@ -62,6 +62,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<StaffProfile | null>(null);
   const [company, setCompany] = useState<CompanyInfo | null>(null);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
@@ -69,6 +70,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  const checkSetupStatus = useCallback(async () => {
+    try {
+      const status = await apiFetch<{ needsAdminSetup: boolean }>('/api/auth/status');
+      setNeedsAdminSetup(Boolean(status.needsAdminSetup));
+    } catch {
+      // Silenciado se o servidor ainda estiver a responder ou sem acesso
+    }
+  }, []);
 
   const loadAuthenticatedContext = useCallback(async () => {
     const [meRes, compRes] = await Promise.all([
@@ -78,99 +88,96 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setProfile(meRes.profile);
     setUnreadNotifications(meRes.unreadNotifications);
     setCompany(compRes);
+    setNeedsAdminSetup(false);
   }, []);
 
   useEffect(() => {
     let active = true;
-    const init = async () => {
-      try {
-        const status = await apiFetch<{ needsAdminSetup: boolean }>('/api/auth/status');
+    checkSetupStatus();
+
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
+      setFirebaseUser(user);
+
+      if (!user) {
+        setProfile(null);
+        setCompany(null);
+        setUnreadNotifications(0);
+        await checkSetupStatus();
         if (active) {
-          setNeedsAdminSetup(Boolean(status.needsAdminSetup));
+          setLoading(false);
+          setAuthSubmitting(false);
+        }
+        return;
+      }
+
+      try {
+        await user.getIdToken();
+        await loadAuthenticatedContext();
+        if (active) {
+          setAuthError(null);
         }
       } catch (err: unknown) {
-        if (active && err instanceof Error && err.message) {
-          setAuthError(err.message);
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível validar o acesso com esta Conta Google.';
+        if (active) {
+          setAuthError(msg);
+          setProfile(null);
+          setCompany(null);
+          setUnreadNotifications(0);
         }
+        await firebaseSignOut(auth).catch(() => {});
+        await checkSetupStatus();
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          setAuthSubmitting(false);
+        }
       }
-    };
-    init();
+    });
+
     return () => {
       active = false;
+      unsubscribe();
     };
-  }, []);
+  }, [checkSetupStatus, loadAuthenticatedContext]);
 
-  const loginWithCredentials = async (identifier: string, password: string) => {
+  const signInWithGoogle = async () => {
     setAuthError(null);
     setAuthSubmitting(true);
     try {
-      const res = await apiFetch<{ token: string; profile: StaffProfile }>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ identifier, password }),
-      });
-      if (!res || !res.token || !res.profile) {
-        throw new Error('Resposta inválida do servidor ao autenticar.');
-      }
-      setMemoryToken(res.token);
-      setProfile(res.profile);
-      setNeedsAdminSetup(false);
-      await loadAuthenticatedContext();
+      await signInWithPopup(auth, googleAuthProvider);
     } catch (err: unknown) {
-      setMemoryToken(null);
-      setProfile(null);
-      const msg = err instanceof Error ? err.message : 'Não foi possível iniciar sessão.';
-      setAuthError(msg);
-    } finally {
       setAuthSubmitting(false);
-    }
-  };
-
-  const setupAdmin = async (input: SetupAdminInput) => {
-    setAuthError(null);
-    setAuthSubmitting(true);
-    try {
-      const res = await apiFetch<{ token: string; profile: StaffProfile }>(
-        '/api/auth/setup-admin',
-        {
-          method: 'POST',
-          body: JSON.stringify(input),
-        }
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'O navegador bloqueou a janela de início de sessão Google. Permita pop-ups para continuar.'
+        );
+        return;
+      }
+      setAuthError(
+        err instanceof Error ? err.message : 'Falha ao iniciar sessão com a Conta Google.'
       );
-      if (!res || !res.token || !res.profile) {
-        throw new Error('Resposta inválida do servidor ao criar Administrador.');
-      }
-      setMemoryToken(res.token);
-      setProfile(res.profile);
-      setNeedsAdminSetup(false);
-      await loadAuthenticatedContext();
-    } catch (err: unknown) {
-      setMemoryToken(null);
-      setProfile(null);
-      const msg = err instanceof Error ? err.message : 'Não foi possível criar o Administrador.';
-      setAuthError(msg);
-    } finally {
-      setAuthSubmitting(false);
     }
   };
 
   const signOut = async () => {
-    setMemoryToken(null);
+    setAuthError(null);
+    await firebaseSignOut(auth);
     setProfile(null);
     setCompany(null);
     setUnreadNotifications(0);
-    setAuthError(null);
-    try {
-      const status = await apiFetch<{ needsAdminSetup: boolean }>('/api/auth/status');
-      setNeedsAdminSetup(Boolean(status.needsAdminSetup));
-    } catch {
-      setNeedsAdminSetup(false);
-    }
+    await checkSetupStatus();
   };
 
   const refreshProfile = async () => {
-    if (getActiveToken()) {
+    if (auth.currentUser) {
       await loadAuthenticatedContext();
     }
   };
@@ -186,6 +193,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   return (
     <AuthContext.Provider
       value={{
+        firebaseUser,
         profile,
         company,
         unreadNotifications,
@@ -193,8 +201,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loading,
         authSubmitting,
         authError,
-        loginWithCredentials,
-        setupAdmin,
+        signInWithGoogle,
         signOut,
         refreshProfile,
         clearAuthError,

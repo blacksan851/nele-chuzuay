@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import http from 'http';
 import path from 'path';
+import { initializeDatabasePool } from './src/db/index.ts';
 import { requireAuth } from './src/middleware/auth.ts';
 import adminRouter from './src/server/routes/admin.ts';
 import authRouter from './src/server/routes/auth.ts';
@@ -17,6 +18,7 @@ import quotationsRouter from './src/server/routes/quotations.ts';
 import servicesRouter from './src/server/routes/services.ts';
 
 async function startServer() {
+  await initializeDatabasePool();
   const app = express();
   const httpServer = http.createServer(app);
   const PORT = 3000;
@@ -25,7 +27,7 @@ async function startServer() {
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true }));
 
-  // Healthcheck e autenticação públicos (login e configuração inicial do Administrador Único)
+  // Healthcheck e estado público de configuração inicial
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
